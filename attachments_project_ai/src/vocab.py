@@ -72,14 +72,3 @@ class Vocabulary:
     def string_for(self, token_id: int) -> str:
         """Return the real string form of a token id, or '' if unknown."""
         return self.id_to_string.get(token_id, "")
-
-class _TrieNode:
-    """A single node in the token-string trie."""
-
-    __slots__ = ("children", "token_ids")
-
-    def __init__(self) -> None:
-        self.children: dict[str, "_TrieNode"] = {}
-        self.token_ids: list[int] = []  # ids whose string ends exactly here
-
-     

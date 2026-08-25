@@ -11,6 +11,7 @@ Two grammars are used by this project:
 """
 
 from abc import ABC, abstractmethod
+from typing import Callable
 
 
 class ChoiceGrammar:
@@ -33,11 +34,15 @@ class _Segment(ABC):
 
     @abstractmethod
     def consume(self, text: str, pos: int) -> tuple[int, bool, bool]:
+        """Try to consume this segment starting at *pos* in *text*.
 
-    @abstractmethod
-    def allowed_start_chars(self) -> set[str] | None:
-        """Characters that could legally start the next bit of text here.
-        None means 'any character is potentially fine' (fall back to full check).
+        Returns
+        -------
+        tuple[int, bool, bool]
+            ``(consumed, done, ok)`` where ``consumed`` is how many
+            characters (from ``pos``) belong to this segment, ``done``
+            is whether the segment is now fully matched, and ``ok`` is
+            whether *text* so far is still a valid prefix for it.
         """
 
 
@@ -61,43 +66,73 @@ class _Literal(_Segment):
 
 
 class _StringValue(_Segment):
-    """The content of a JSON string value, between the surrounding quotes."""
+    """The content of a JSON string value, between the surrounding quotes.
+
+    A hard length cap guarantees constrained decoding always terminates: if
+    the model has no clear signal for what to write (e.g. it was routed to
+    the wrong function and the prompt has no matching content), a JSON
+    grammar with an *unbounded* string would let it stall by choosing "one
+    more character" forever, and generation would run all the way to
+    ``max_steps``. Past the cap, only the closing quote is a valid next
+    character, forcing the value to end.
+    """
+
+    def __init__(self, max_length: int = 300) -> None:
+        self.max_length = max_length
 
     def consume(self, text: str, pos: int) -> tuple[int, bool, bool]:
         i = pos
-        while i < len(text):
+        length = 0
+        while i < len(text) and length < self.max_length:
             c = text[i]
             if c == '"':
                 break
             if c == "\\" and i + 1 < len(text):
                 i += 2
+                length += 1
                 continue
             i += 1
+            length += 1
+        if length == self.max_length and i < len(text) and text[i] != '"':
+            return 0, False, False
         consumed = i - pos
         done = i < len(text) and text[i] == '"'
         return consumed, done, True
 
 
 class _NumberValue(_Segment):
-    """A JSON number value (optionally integer-only)."""
+    """A JSON number value (optionally integer-only).
 
-    def __init__(self, integer_only: bool = False) -> None:
+    Digit counts (integer and fractional part) are capped for the same
+    reason as :class:`_StringValue`'s length cap: without a bound, a
+    confused model can keep extending "just one more digit" indefinitely,
+    since that is always a grammatically valid continuation.
+    """
+
+    def __init__(self, integer_only: bool = False, max_digits: int = 25) -> None:
         self.integer_only = integer_only
+        self.max_digits = max_digits
 
     def consume(self, text: str, pos: int) -> tuple[int, bool, bool]:
         i = pos
         if i < len(text) and text[i] == "-":
             i += 1
         digits = 0
-        while i < len(text) and text[i].isdigit():
+        while i < len(text) and text[i].isdigit() and digits < self.max_digits:
             i += 1
             digits += 1
+        if digits == self.max_digits and i < len(text) and text[i].isdigit():
+            return 0, False, False
         if not self.integer_only and i < len(text) and text[i] == ".":
             if digits == 0:
                 return 0, False, False
             i += 1
-            while i < len(text) and text[i].isdigit():
+            frac_digits = 0
+            while i < len(text) and text[i].isdigit() and frac_digits < self.max_digits:
                 i += 1
+                frac_digits += 1
+            if frac_digits == self.max_digits and i < len(text) and text[i].isdigit():
+                return 0, False, False
         consumed = i - pos
         if consumed == 0:
             if pos < len(text):
@@ -123,7 +158,7 @@ class _BooleanValue(_Segment):
         return 0, False, remaining == ""
 
 
-_TYPE_SEGMENTS = {
+_TYPE_SEGMENTS: dict[str, Callable[[], list[_Segment]]] = {
     "number": lambda: [_NumberValue(integer_only=False)],
     "float": lambda: [_NumberValue(integer_only=False)],
     "integer": lambda: [_NumberValue(integer_only=True)],

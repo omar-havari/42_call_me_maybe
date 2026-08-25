@@ -2,6 +2,11 @@ import argparse
 import sys
 from pathlib import Path
 
+from llm_sdk import Small_LLM_Model  # type: ignore[attr-defined]
+
+from src.argument_extractor import ArgumentExtractionError, extract_arguments
+from src.constrained_decoder import LLMProtocol
+from src.function_selector import FunctionSelectionError, select_function
 from src.io_utils import (
     DataLoadError,
     load_functions_definition,
@@ -9,6 +14,7 @@ from src.io_utils import (
     save_results,
 )
 from src.models import FunctionCallResult, FunctionDefinition
+from src.vocab import Vocabulary
 
 DEFAULT_FUNCTIONS_DEFINITION = Path("data/input/functions_definition.json")
 DEFAULT_INPUT = Path("data/input/function_calling_tests.json")
@@ -43,20 +49,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def process_prompt(
+    llm: LLMProtocol,
+    vocab: Vocabulary,
     prompt: str,
     functions: list[FunctionDefinition],
 ) -> FunctionCallResult:
     """Produce a function call result for a single prompt.
 
-    Placeholder implementation: always picks the first available function
-    with empty parameters. Will be replaced by the constrained-decoding
-    pipeline (function_selector + argument_extractor).
+    The function to call is chosen by the LLM (via constrained decoding
+    over the closed set of function names); its arguments are then
+    extracted from the prompt by the LLM as schema-constrained JSON.
     """
-    chosen = functions[0] if functions else None
+    function = select_function(llm, vocab, prompt, functions)
+    parameters = extract_arguments(llm, vocab, prompt, function)
     return FunctionCallResult(
         prompt=prompt,
-        name=chosen.name if chosen else "unknown",
-        parameters={},
+        name=function.name,
+        parameters=parameters,
     )
 
 
@@ -71,16 +80,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error loading input data: {exc}", file=sys.stderr)
         return 1
 
+    try:
+        llm = Small_LLM_Model()
+        vocab = Vocabulary(llm.get_path_to_vocab_file())
+    except Exception as exc:
+        print(f"Error loading the LLM: {exc}", file=sys.stderr)
+        return 1
+
     results: list[FunctionCallResult] = []
     for entry in prompts:
         try:
-            result = process_prompt(entry.prompt, functions)
+            result = process_prompt(llm, vocab, entry.prompt, functions)
+        except (FunctionSelectionError, ArgumentExtractionError) as exc:
+            print(
+                f"Warning: failed to process prompt {entry.prompt!r}: {exc}",
+                file=sys.stderr,
+            )
+            continue
         except Exception as exc:
             print(
-                    "Warning: failed to process prompt"
-                    f"{entry.prompt!r}: {exc}",
-                    file=sys.stderr
-                )
+                f"Warning: unexpected error on prompt {entry.prompt!r}: {exc}",
+                file=sys.stderr,
+            )
             continue
         results.append(result)
 
