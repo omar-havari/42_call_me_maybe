@@ -1,0 +1,25 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Type checking / lint / test caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Virtual environments (may be a real directory or a symlink to one)
+.venv
+venv/
+env/
+
+# Generated output (must not be committed; regenerated during review)
+data/output/
+
+# Editor/OS cruft
+.DS_Store
+.idea/
+.vscode/
